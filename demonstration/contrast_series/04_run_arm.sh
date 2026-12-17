@@ -62,14 +62,21 @@ set -uo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE="$(dirname "$SELF")"
 ROOT="$(cd "$HERE/../.." && pwd)"
-cd "$HERE"
+
+# Where the generated configs and prepared data live, and where logs/ and runs/
+# are written. Both default to this directory, so an unflagged call is exactly
+# the F2 contrast series. E2 part two (gate D1) overrides them to run its own
+# two arms THROUGH THIS RUNNER rather than through a copy of it.
+ARMS_DIR="${CS_ARMS_DIR:-${HERE}/arms}"
+WORK_DIR="${CS_WORK_DIR:-${HERE}}"
+cd "$WORK_DIR"
 
 # --- --status ----------------------------------------------------------------
 if [[ "${1:-}" == "--status" ]]; then
   shopt -s nullglob
   PIDFILES=(logs/*.pid)
   if [[ ${#PIDFILES[@]} -eq 0 ]]; then
-    echo "No .pid files in demonstration/contrast_series/logs/ -- nothing started here."
+    echo "No .pid files in ${WORK_DIR}/logs/ -- nothing started here."
     exit 0
   fi
   printf "%-34s %8s  %-7s  %-19s  %s\n" "RUN" "PID" "STATE" "LOG LAST WRITTEN" "LOG"
@@ -85,16 +92,16 @@ if [[ "${1:-}" == "--status" ]]; then
   echo
   if [[ $alive -eq 0 ]]; then echo "Nothing running."
   else
-    echo "$alive run(s) alive.  Follow one with: tail -f demonstration/contrast_series/logs/<run>.log"
+    echo "$alive run(s) alive.  Follow one with: tail -f ${WORK_DIR}/logs/<run>.log"
     echo "If a run is ALIVE but its log has not moved, suspect a recycled PID."
   fi
   exit 0
 fi
 
 ARM="${1:-B}"; DOMAIN="${2:-communication}"
-CFG_DIR="${HERE}/arms/${ARM}_${DOMAIN}"
-[[ -d "$CFG_DIR" ]] || { echo "no config for ${ARM} x ${DOMAIN}; run 01_make_arm_configs.R" >&2; exit 2; }
-[[ -f "${HERE}/arms/data_${ARM}.rds" ]] || { echo "no prepared data for ${ARM}; run 03_prepare_arm_data.R" >&2; exit 2; }
+CFG_DIR="${ARMS_DIR}/${ARM}_${DOMAIN}"
+[[ -d "$CFG_DIR" ]] || { echo "no config for ${ARM} x ${DOMAIN} in ${ARMS_DIR}; run 01_make_arm_configs.R" >&2; exit 2; }
+[[ -f "${ARMS_DIR}/data_${ARM}.rds" ]] || { echo "no prepared data for ${ARM} in ${ARMS_DIR}" >&2; exit 2; }
 
 PILOT="${PILOT:-0}"
 TAG="${OUT_TAG:-$( [[ "$PILOT" == "1" ]] && echo "pilot" || echo "run" )_${ARM}_${DOMAIN}}"
@@ -103,7 +110,7 @@ TAG="${OUT_TAG:-$( [[ "$PILOT" == "1" ]] && echo "pilot" || echo "run" )_${ARM}_
 if [[ "${CS_DETACHED:-0}" != "1" ]]; then
   mkdir -p logs
   export CS_STAMP="$(date +%Y%m%d-%H%M%S)"
-  export ARM DOMAIN PILOT TAG
+  export ARM DOMAIN PILOT TAG ARMS_DIR WORK_DIR CS_ARMS_DIR CS_WORK_DIR
   if command -v python3 >/dev/null 2>&1; then
     CS_DETACHED=1 nohup python3 -c 'import os,sys; os.setsid(); os.execvp("bash",["bash"]+sys.argv[1:])' "$SELF" "$ARM" "$DOMAIN" >/dev/null 2>&1 &
   else
@@ -115,18 +122,18 @@ if [[ "${CS_DETACHED:-0}" != "1" ]]; then
   command -v caffeinate >/dev/null 2>&1 && nohup caffeinate -i -w "$PID" >/dev/null 2>&1 &
   echo "Contrast-series ${ARM} x ${DOMAIN} detached.  PID ${PID}"
   [[ "$PILOT" == "1" ]] && echo "*** TIMED FULL-WAVE PILOT -- measuring cost, not producing results ***"
-  echo "Log:    demonstration/contrast_series/logs/${TAG}_${CS_STAMP}.log"
-  echo "Watch:  tail -f demonstration/contrast_series/logs/${TAG}_${CS_STAMP}.log"
-  echo "Alive?  bash demonstration/contrast_series/04_run_arm.sh --status"
-  echo "Stop:   kill \$(cat demonstration/contrast_series/logs/${TAG}_${CS_STAMP}.pid)"
+  echo "Log:    ${WORK_DIR}/logs/${TAG}_${CS_STAMP}.log"
+  echo "Watch:  tail -f ${WORK_DIR}/logs/${TAG}_${CS_STAMP}.log"
+  echo "Alive?  CS_WORK_DIR=${WORK_DIR} bash ${SELF} --status"
+  echo "Stop:   kill \$(cat ${WORK_DIR}/logs/${TAG}_${CS_STAMP}.pid)"
   exit 0
 fi
 
 # --- the worker ---------------------------------------------------------------
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 STAMP="${CS_STAMP:-$(date +%Y%m%d-%H%M%S)}"
-LOG="${HERE}/logs/${TAG}_${STAMP}.log"
-RUN_DIR="${HERE}/runs/${TAG}_${STAMP}"
+LOG="${WORK_DIR}/logs/${TAG}_${STAMP}.log"
+RUN_DIR="${WORK_DIR}/runs/${TAG}_${STAMP}"
 PROJ="${RUN_DIR}/project"
 mkdir -p "$PROJ"
 
@@ -165,7 +172,7 @@ fi
   echo "CONTRAST SERIES -- ${ARM} x ${DOMAIN}   [$(date '+%F %T')]"
   echo "  mode:    $( [[ "$PILOT" == "1" ]] && echo "TIMED FULL-WAVE PILOT (m = one wave)" || echo "real run (m = 30)" )"
   echo "  project: ${PROJ}"
-  echo "  data:    arms/data_${ARM}.rds"
+  echo "  data:    ${ARMS_DIR}/data_${ARM}.rds"
   echo "  engine:  $(cd "$ROOT" && git rev-parse --short HEAD 2>/dev/null || echo '(not a git checkout)')"
   echo "==========================================================="
 } > "$LOG"
@@ -173,7 +180,7 @@ fi
 T0=$(date +%s)
 ( cd "$PROJ" && Rscript run_all.R ) >> "$LOG" 2>&1 &
 RPID=$!
-printf '%s\n' "$RPID" > "${HERE}/logs/${TAG}_${STAMP}.pid"   # the WORKER pid
+printf '%s\n' "$RPID" > "${WORK_DIR}/logs/${TAG}_${STAMP}.pid"   # the WORKER pid
 wait "$RPID"; rc=$?
 T1=$(date +%s)
 

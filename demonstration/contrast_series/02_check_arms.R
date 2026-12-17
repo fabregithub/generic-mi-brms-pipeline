@@ -3,7 +3,7 @@
 # 02_check_arms.R -- prove that the arms differ in NOTHING but the censoring
 #                    policy. Run after 01_make_arm_configs.R, before any fit.
 #
-#   Rscript 02_check_arms.R [--outdir arms]
+#   Rscript 02_check_arms.R [--outdir arms] [--arms B0,B] [--domains communication]
 #
 # This is not a style check. C1 = C1a + C1b is an identity only while S, B0 and
 # B share one sample, one covariate set, one outcome handling, one seed and one
@@ -22,16 +22,30 @@
 # Written 2026-12-17 (to-do F2).
 # ---------------------------------------------------------------------------
 
-args   <- commandArgs(trailingOnly = TRUE)
-outdir <- if ("--outdir" %in% args) args[[which(args == "--outdir") + 1L]] else "arms"
+args <- commandArgs(trailingOnly = TRUE)
+opt  <- function(flag, default) {
+  i <- which(args == flag)
+  if (length(i)) args[[i[[1]] + 1L]] else default
+}
+outdir <- opt("--outdir", "arms")
 
 here <- dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1]))
 source(file.path(here, "00_contrast_spec.R"))
 
+# Same flags as the generator, and the same defaults, so the check can be run
+# on whatever the generator wrote -- including E2 part two's two-arm D1 set.
+chk_arms    <- if (any(args == "--arms"))
+  strsplit(opt("--arms", ""), ",", fixed = TRUE)[[1]] else cs_arm_names()
+chk_domains <- if (any(args == "--domains"))
+  strsplit(opt("--domains", ""), ",", fixed = TRUE)[[1]] else CS_DOMAINS
+if (length(chk_arms) < 2L)
+  stop("need at least two arms to compare; got: ", paste(chk_arms, collapse = ", "))
+resolve <- function(p) if (startsWith(p, "/")) p else file.path(here, p)
+
 POLICY_OPEN  <- "## >>> CENSORING POLICY -- THE ONLY PER-ARM DIFFERENCE >>>"
 POLICY_CLOSE <- "## <<< CENSORING POLICY <<<"
 
-od <- file.path(here, outdir)
+od <- resolve(outdir)
 if (!dir.exists(od)) stop("no configs: run 01_make_arm_configs.R first")
 
 fails <- 0L
@@ -49,11 +63,11 @@ strip_policy <- function(x) {
 cat("\nF2 -- the contrast series. Proving the arms differ only in the policy.\n")
 cat(strrep("=", 78), "\n")
 
-arms <- cs_arm_names()
-for (domain in CS_DOMAINS) {
+arms <- chk_arms
+for (domain in chk_domains) {
   cat("\n", domain, "\n", sep = "")
   paths <- file.path(od, paste0(arms, "_", domain), "00_config.R")
-  if (!all(file.exists(paths))) { chk(FALSE, "all three arms' configs exist"); next }
+  if (!all(file.exists(paths))) { chk(FALSE, sprintf("all %d arms' configs exist", length(arms))); next }
   cfg <- lapply(paths, readLines, warn = FALSE)
 
   stripped <- lapply(cfg, strip_policy)
@@ -89,7 +103,7 @@ for (domain in CS_DOMAINS) {
   chk(ok_forbidden, "no mediator / measurement variable in the model formula")
 
   seeds <- unique(unlist(lapply(cfg, function(x) grep("imputation\\$seed", x, value = TRUE))))
-  chk(length(seeds) == 1L, "one seed, shared by all three arms")
+  chk(length(seeds) == 1L, sprintf("one seed, shared by all %d arms", length(arms)))
 }
 
 cat("\n", strrep("=", 78), "\n", sep = "")
