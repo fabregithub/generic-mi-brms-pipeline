@@ -108,6 +108,46 @@ for (a in ARM_A_ANALYTES) {
   row(paste0("  ", a, ": assayed"), sum(ok), length(final))
 }
 
+## --- included v excluded, by SMD --------------------------------------------
+# The author's instruction, 2026-12-17: SMD, not significance tests. At this n
+# every test is significant and says nothing; the SMD does not move with n.
+# Covariates are compared in ITOH ET AL.'S OWN FORM (see ARM_A_ITOH_FORM), so
+# that what is reported here is what the models will actually condition on.
+#
+# Birth weight is included deliberately even though one exclusion IS a birth
+# weight cut: a large SMD there is arithmetic, not news, and seeing it confirms
+# the groups are built as intended. Treat it as a control, not a finding.
+rule()
+cat("Included v excluded, standardised mean differences (|SMD| > ",
+    sprintf("%.2f", ARM_A_SMD_FLAG), " flagged *):\n", sep = "")
+cat("  Included = arm A with complete covariates, n = ", fmt(sum(present)), ".\n", sep = "")
+
+itoh <- ARM_A_ITOH_FORM(d)
+itoh$birth_weight_g <- as.numeric(d$birth_weight)
+
+incl <- rep(FALSE, nrow(d)); incl[which(arm_a)[present]] <- TRUE
+groups <- list(
+  "excluded: physical abnormality"   = a_abn,
+  "excluded: low birth weight"       = a_lbw,
+  "dropped: incomplete covariates"   = arm_a & !incl,
+  "ALL excluded from analysis sample" = analysis & !incl)
+
+for (g in names(groups)) {
+  sel <- groups[[g]]
+  cat("\n  v ", g, "  (n = ", fmt(sum(sel)), ")\n", sep = "")
+  if (sum(sel) < MIN_CELL) { cat("     group below MIN_CELL; SMDs suppressed\n"); next }
+  keep <- incl | sel
+  for (v in names(itoh)) {
+    val <- ARM_A_SMD(itoh[[v]][keep], incl[keep])
+    uns <- is.factor(itoh[[v]])
+    cat(sprintf("     %-22s %s%7s %s\n", v,
+                if (uns) "|" else " ",
+                if (is.na(val)) "--" else sprintf("%.3f", val),
+                if (!is.na(val) && abs(val) > ARM_A_SMD_FLAG) "*" else ""))
+  }
+}
+cat("\n  (bmi_cat is a 3-level multinomial SMD: a distance, so unsigned, shown |.|)\n")
+
 rule()
 cat("Bridge scope (resolved 2026-12-16, before any model was fitted):\n")
 cat("  PFOS, PFOA, PFNA and PFUnA are tied at 100.0% detected, so `s1:bridge`'s\n")

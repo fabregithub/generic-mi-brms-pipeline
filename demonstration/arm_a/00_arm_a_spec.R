@@ -81,9 +81,15 @@ ARM_A_COVARIATES <- c(
   "child_sex",          # precision only, harmless
   "epds_6mo",           # post-exposure in our DAG; THEIRS adjusts for it
   "breastfeeding_6mo",  # mediator + postnatal exposure route; THEIRS adjusts
-  "egfr",               # they dichotomised at 90 -- see ARM_A_EGFR_CUT
-  "jasq3_age_months_c4y" # child age at assessment
+  "egfr"                # they dichotomised at 90 -- see ARM_A_EGFR_CUT
 )
+# REMOVED 2026-12-17: jasq3_age_months_c4y. It was never one of Itoh et al.'s
+# ten, and it is not a covariate at all -- EXTRACTION-DICTIONARY.csv files it
+# under block `outcome`, as administration metadata for identifying the
+# age-band questionnaire, and no adjustment set in this project contains it.
+# It was my error in writing this list (author's correction, 2026-12-17).
+# As it happens jasq3_version_c4y is the constant "48mo" across all 104,043
+# rows, so there is exactly one age band and nothing for it to adjust.
 # Itoh et al. entered eGFR as a binomial variable split at 90. The delivered
 # column is continuous, which is strictly better and can be dichotomised here;
 # the bridge uses THEIR form.
@@ -132,3 +138,90 @@ ARM_A_ALPHA <- 0.00125
 # newer and excluded cases are re-included, and attrition only has to be small
 # enough for the bridge to carry -- a far weaker requirement than reproduction.
 ARM_A_PASSES <- function(p_values) all(p_values >= ARM_A_ALPHA)
+
+## --- their covariate FORMS --------------------------------------------------
+# Added 2026-12-17, when Itoh et al.'s full text was found to be in the folder
+# all along (ref/1-s2.0-S0160412025001850-main.pdf -- it is filed under its
+# Elsevier PII, which is why a search for the name missed it).
+#
+# Their section 2.4 categorises almost everything. Our extraction delivers the
+# finer form in every case, by design ("we can cut later but cannot un-cut",
+# EXTRACTION-DICTIONARY.csv), so the cutting happens HERE and only here. Arm A
+# uses THEIR form; no other arm does.
+#
+# Every mapping below was pinned against Itoh et al.'s Table 1, which prints a
+# whole-JECS-cohort column (n = 100,778) beside their analysis sample. Compared
+# cohort-to-cohort against our 104,043, ours reproduces theirs: age < 35 72.8%
+# v 72.9%; BMI 16.2/73.1/10.7 v 16.2/73.0/10.8; primipara 41.2% v 41.5%; sex
+# 51.3/48.7 v 51.2/48.8; education 36.3/63.7 v 36.3/63.7 (exact -- and the only
+# split of our seven codes that reproduces it).
+ARM_A_AGE_CUT    <- 35                  # < 35 v >= 35
+ARM_A_BMI_BREAKS <- c(-Inf, 18.5, 25, Inf)   # < 18.5 | 18.5-24.9 | >= 25
+ARM_A_EPDS_CUT   <- 9                   # >= 9 positive
+ARM_A_EDU_LOW    <- c(1L, 2L)           # <= 12 years; codes 3..7 are > 12
+ARM_A_SEX_CODES  <- c(1L, 2L)           # 1 = male, 2 = female
+# Smoking and alcohol are coded 1 = never, 2 = quit before the current
+# pregnancy, 3 = quit after recognising the current pregnancy, 4 = current
+# (confirmed by the author 2026-12-17). Itoh et al. put 1-2 in "no" and 3-4 in
+# "yes". Alcohol carries a fifth code on 3 rows of 104,043, which their
+# four-category scheme has no slot for; it is treated as NA, not as "yes".
+ARM_A_SMOKE_NO   <- c(1L, 2L)
+ARM_A_ALCOHOL_NO <- c(1L, 2L)
+ARM_A_ALCOHOL_YES <- c(3L, 4L)
+
+# Returns Itoh et al.'s covariate set in Itoh et al.'s form: one column each,
+# binary 0/1 as numeric except pre-pregnancy BMI, which is their 3-level
+# factor. NA stays NA -- the complete-case drop is applied by the caller, not
+# hidden in here.
+ARM_A_ITOH_FORM <- function(d) {
+  bin  <- function(x) ifelse(is.na(x), NA_real_, as.numeric(x))
+  inset <- function(x, yes, no) ifelse(is.na(x), NA_real_,
+             ifelse(x %in% yes, 1, ifelse(x %in% no, 0, NA_real_)))
+  data.frame(
+    age_ge35      = bin(d$mat_age           >= ARM_A_AGE_CUT),
+    multipara     = bin(d$parity            >= 1),
+    bmi_cat       = cut(d$prepreg_bmi, ARM_A_BMI_BREAKS, right = FALSE,
+                        labels = c("<18.5", "18.5-24.9", ">=25")),
+    education_gt12 = inset(d$mat_education, setdiff(1:7, ARM_A_EDU_LOW), ARM_A_EDU_LOW),
+    smoking_yes   = inset(d$smoking_pregnancy, c(3L, 4L), ARM_A_SMOKE_NO),
+    alcohol_yes   = inset(d$alcohol_pregnancy, ARM_A_ALCOHOL_YES, ARM_A_ALCOHOL_NO),
+    female        = inset(d$child_sex, 2L, 1L),
+    epds_ge9      = bin(d$epds_6mo          >= ARM_A_EPDS_CUT),
+    breastfed_6mo = bin(d$breastfeeding_6mo == 1),
+    egfr_ge90     = bin(d$egfr              >= ARM_A_EGFR_CUT),
+    stringsAsFactors = FALSE)
+}
+
+## --- included v excluded: STANDARDISED MEAN DIFFERENCES ---------------------
+# The author's instruction, 2026-12-17: compare the included and excluded by
+# SMD, not by significance tests. At n ~ 10^5 a p-value is a statement about
+# the sample size rather than about the difference; the SMD does not move with
+# n. The usual |SMD| > 0.10 flag is a convention, not a test, and is printed
+# as such.
+#
+# Continuous / binary: (mean1 - mean2) / sqrt((var1 + var2)/2), signed.
+# Multi-category: Yang & Dalton (2012), sqrt((T1-T2)' S^-1 (T1-T2)) over the
+# first k-1 level proportions, S the mean of the two multinomial covariances.
+# That form is a distance, so it is UNSIGNED; printed without a sign.
+ARM_A_SMD_FLAG <- 0.10
+ARM_A_SMD <- function(x, incl) {
+  a <- x[incl]; b <- x[!incl]
+  if (is.factor(x)) {
+    lv <- levels(x); if (length(lv) < 2) return(NA_real_)
+    pr <- function(z) { z <- z[!is.na(z)]
+      if (!length(z)) return(NULL); as.numeric(prop.table(table(factor(z, lv))))[-length(lv)] }
+    pa <- pr(a); pb <- pr(b); if (is.null(pa) || is.null(pb)) return(NA_real_)
+    cv <- function(p) { S <- -outer(p, p); diag(S) <- p * (1 - p); S }
+    S  <- (cv(pa) + cv(pb)) / 2; dv <- pa - pb
+    s  <- svd(S); keep <- s$d > max(dim(S)) * max(s$d) * .Machine$double.eps
+    if (!any(keep)) return(NA_real_)
+    Si <- s$v[, keep, drop = FALSE] %*% diag(1 / s$d[keep], sum(keep)) %*%
+          t(s$u[, keep, drop = FALSE])
+    return(sqrt(max(drop(t(dv) %*% Si %*% dv), 0)))
+  }
+  a <- a[!is.na(a)]; b <- b[!is.na(b)]
+  if (length(a) < 2L || length(b) < 2L) return(NA_real_)
+  den <- sqrt((var(a) + var(b)) / 2)
+  if (!is.finite(den) || den == 0) return(0)
+  (mean(a) - mean(b)) / den
+}

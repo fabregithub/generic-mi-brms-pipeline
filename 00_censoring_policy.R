@@ -54,13 +54,31 @@ ce_describe_bounds <- function(df, analytes,
     L <- df[[paste0(a, lo)]]; H <- df[[paste0(a, hi)]]
     M <- df[[paste0(a, mdl)]]; C <- df[[paste0(a, lcmrl)]]
     point <- near(L, H)
+    # DEGENERATE LIMITS (added 2026-12-17, to-do E2). Where the laboratory
+    # reports MDL == LCMRL the DNQ band [MDL, LCMRL) is EMPTY, so (0, MDL) and
+    # (0, LCMRL) are the SAME interval and the row matches both patterns at
+    # once. Such a row is a plain non-detect and NO distinction has been lost.
+    #
+    # Classifying it as `collapsed` -- which this function did until now --
+    # makes overall_finest read "lcmrl", and the strict guard in
+    # ce_apply_policy() then REFUSES policy = "three_tier" on the ground that
+    # the MDL/LCMRL distinction was discarded upstream. It was not. On this
+    # extraction that wrongly blocks arm B for PFNA, PFUnA and PFTrDA, and
+    # PFTrDA is one of the three analytes scoped to carry the censoring
+    # contrast (S1 `s1:scope`), so the contrast series could not have run.
+    #
+    # The same fix was made to manuscript/check_extraction.R's classify_bounds()
+    # on 2026-12-16 (S1 `s1:degenerate`); this copy was missed. Keep the two in
+    # step -- they are two implementations of one definition.
+    degen <- near(M, C)
     nd    <- !point & L <= tol & near(H, M)
-    dnq   <- !point & near(L, M) & near(H, C)
-    coll  <- !point & L <= tol & near(H, C)      # (0, LCMRL): already collapsed
+    dnq   <- !point & !degen & near(L, M) & near(H, C)
+    coll  <- !point & !degen & !nd & L <= tol & near(H, C)   # (0, LCMRL): genuinely collapsed
     other <- !(point | nd | dnq | coll)
     data.frame(analyte = a, n = length(L),
                quantified = sum(point), nondetect_mdl = sum(nd),
-               dnq = sum(dnq), collapsed_lcmrl = sum(coll), unclassified = sum(other),
+               dnq = sum(dnq), collapsed_lcmrl = sum(coll), degenerate = sum(degen),
+               unclassified = sum(other),
                finest = if (sum(dnq) > 0) "three_tier" else if (sum(coll) > 0 || sum(nd) > 0)
                           (if (sum(coll) > 0) "lcmrl" else "three_tier") else "all_quantified",
                stringsAsFactors = FALSE)
@@ -194,6 +212,29 @@ if (sys.nframe() == 0L) {
   chk(!isTRUE(all.equal(sum(ts$pfoa_censtype == "substituted"),
                         sum(tm$pfoa_censtype == "substituted"))),
       "substitute: the choice of limit changes the result (so it must be declared)")
+
+  # --- degenerate limits (to-do E2) ----------------------------------------
+  # A block of rows with MDL == LCMRL must NOT read as "collapsed", and must not
+  # block three_tier. Built so the right answer is known: 300 degenerate rows
+  # added to the three-tier frame above.
+  nd2 <- 300
+  Md  <- runif(nd2, 0.05, 0.15)
+  dg  <- data.frame(pfoa_lo = 0, pfoa_hi = Md, pfoa_mdl = Md, pfoa_lcmrl = Md)
+  dmix <- rbind(d, dg)
+  sm <- ce_describe_bounds(dmix, A)
+  chk(sm$degenerate == nd2, "describe: degenerate rows counted as such")
+  chk(sm$collapsed_lcmrl == 0, "describe: a degenerate row is NOT 'collapsed'")
+  chk(attr(sm, "overall_finest") == "three_tier",
+      "describe: degenerate rows do not coarsen overall_finest")
+  r2 <- tryCatch({ ce_apply_policy(dmix, A, "three_tier"); TRUE }, error = function(e) FALSE)
+  chk(isTRUE(r2), "three_tier is NOT refused merely because MDL == LCMRL on some rows")
+  if (isTRUE(r2)) {
+    b  <- ce_apply_policy(dmix, A, "three_tier")
+    b0 <- ce_apply_policy(dmix, A, "lcmrl")
+    i  <- (nrow(d) + 1L):nrow(dmix)
+    chk(identical(b$pfoa_lo[i], b0$pfoa_lo[i]) && identical(b$pfoa_hi[i], b0$pfoa_hi[i]),
+        "degenerate rows get IDENTICAL bounds under three_tier and lcmrl (gate D1's null)")
+  }
 
   coarse <- ce_apply_policy(d, A, "lcmrl")
   r <- tryCatch({ ce_apply_policy(coarse, A, "three_tier"); FALSE },
